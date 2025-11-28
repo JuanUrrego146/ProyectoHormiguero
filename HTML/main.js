@@ -360,6 +360,28 @@ class Obstacle {
   }
 }
 
+const BroodStage = {
+  EGG: "egg",
+  LARVA: "larva",
+  PUPA: "pupa"
+};
+
+class AntBrood {
+  constructor(stage, x, y) {
+    this.id = randomId();
+    this.stage = stage;     // egg / larva / pupa
+    this.age = 0;           // segundos simulados
+    this.x = x;
+    this.y = y;
+
+    this.size = 6; // tamaño básico visual
+  }
+
+  update(dt) {
+    this.age += dt;
+  }
+}
+
 // === Gestor principal ===
 class Simulation {
   constructor(canvas, infoEl) {
@@ -371,6 +393,7 @@ class Simulation {
     this.ants = [];
     this.food = [];
     this.pheromones = [];
+    this.brood = []; 
     this.colony = { x: canvas.width / 2, y: canvas.height / 2, stock: 0, kind: "colony" };
     this.running = false;
     this.selected = null;
@@ -387,6 +410,7 @@ class Simulation {
     this.ants = [];
     this.food = [];
     this.pheromones = [];
+    this.brood = [];
     this.colony = { x: this.canvas.width / 2, y: this.canvas.height / 2, stock: 0, kind: "colony" };
     this.selected = null;
     this.running = false;
@@ -466,7 +490,32 @@ class Simulation {
   update(dt) {
     const bounds = { width: this.canvas.width, height: this.canvas.height };
     this.ants.forEach((a) => a.update(dt, bounds, this.pheromones, this.pheromoneRate, this.food, this.colony,this.obstacles));
-     this.elapsedTime += dt;
+    this.elapsedTime += dt;
+
+    // === Generación de huevos según población adulta ===
+if (!this.lastEggTime) this.lastEggTime = 0;
+this.lastEggTime += dt;
+
+// 1 minuto real = 1 día sim cuando timeScale = 1440 → así que un día sim = 86400 s
+const simSecondsPerDay = 86400;
+
+// Cada día simulado
+if (this.lastEggTime >= simSecondsPerDay) {
+  this.lastEggTime = 0;
+
+  const adults = this.ants.length;
+  let eggsPerDay = 0;
+
+  if (adults < 50) eggsPerDay = Math.floor(10 + Math.random() * 10);
+  else if (adults < 500) eggsPerDay = Math.floor(50 + Math.random() * 150);
+  else if (adults < 5000) eggsPerDay = Math.floor(800 + Math.random() * 700);
+
+  for (let i = 0; i < eggsPerDay; i++) {
+    this.brood.push(new AntBrood(BroodStage.EGG, 450, 300));
+  }
+}
+
+
     this.food.forEach((f) => f.update(dt));
     this.pheromones.forEach((p) => p.update(dt));
     // Alimentación: al tocar comida se consume y la hormiga se rehidrata
@@ -552,6 +601,43 @@ class Simulation {
     );
 
     this.renderInfo();
+
+    // === Evolución de cría ===
+for (const b of this.brood) b.update(dt);
+
+// Cambios de etapa:
+// huevo 7 días → larva
+// larva 6 días → pupa
+// pupa  9 días → hormiga adulta
+
+const eggDuration = 7 * 86400;
+const larvaDuration = 6 * 86400;
+const pupaDuration = 9 * 86400;
+
+const newAdults = [];
+
+this.brood = this.brood.filter(b => {
+  if (b.stage === BroodStage.EGG && b.age >= eggDuration) {
+    b.stage = BroodStage.LARVA;
+    b.age = 0;
+    return true;
+  }
+  if (b.stage === BroodStage.LARVA && b.age >= larvaDuration) {
+    b.stage = BroodStage.PUPA;
+    b.age = 0;
+    return true;
+  }
+  if (b.stage === BroodStage.PUPA && b.age >= pupaDuration) {
+    // Crear hormiga adulta
+    newAdults.push(new Ant(b.x, b.y, Rol.OBRERA));
+    return false;
+  }
+  return true;
+});
+
+// Agregar nuevas hormigas adultas
+this.ants.push(...newAdults);
+
   }
 
   draw() {
@@ -606,6 +692,35 @@ class Simulation {
     for (const obs of this.obstacles) {
     obs.draw(ctx);
     }
+
+    // === Dibujar huevos, larvas y pupas ===
+for (const b of this.brood) {
+  this.ctx.save();
+  this.ctx.translate(b.x, b.y);
+
+  if (b.stage === BroodStage.EGG) {
+    this.ctx.fillStyle = "#cccccc"; // gris
+    this.ctx.beginPath();
+    this.ctx.arc(0, 0, 4, 0, Math.PI * 2);
+    this.ctx.fill();
+  }
+  else if (b.stage === BroodStage.LARVA) {
+    this.ctx.fillStyle = "#f5d6c6"; // piel suave
+    this.ctx.beginPath();
+    this.ctx.ellipse(0, 0, 6, 4, 0, 0, Math.PI * 2);
+    this.ctx.fill();
+  }
+  else if (b.stage === BroodStage.PUPA) {
+    this.ctx.fillStyle = "#c49a85"; // piel oscura
+    this.ctx.beginPath();
+    this.ctx.ellipse(0, 0, 7, 5, 0, 0, Math.PI * 2);
+    this.ctx.fill();
+  }
+
+  this.ctx.restore();
+}
+
+
     // Hormigas
     for (const ant of this.ants) {
       ctx.save();
@@ -686,15 +801,30 @@ handleClick(event) {
     }
 
       if (this.selected.kind === "colony") {
-      this.infoEl.innerHTML = `
-        ${summary}
-        <div class="entity-card">
-          <h3>Colonia</h3>
-          <div><strong>Posición:</strong> (${this.colony.x.toFixed(1)}, ${this.colony.y.toFixed(1)})</div>
-          <div><strong>Depósito:</strong> ${this.colony.stock.toFixed(1)} mg</div>
-          <div><strong>Radio de captura:</strong> ${COLONY_RADIUS_PX.toFixed(1)} px</div>
-        </div>`;
-    } else if (this.selected instanceof Ant) {
+
+  // ✅ CONTAR CRÍA
+  const eggs = this.brood.filter(b => b.stage === BroodStage.EGG).length;
+  const larvae = this.brood.filter(b => b.stage === BroodStage.LARVA).length;
+  const pupae = this.brood.filter(b => b.stage === BroodStage.PUPA).length;
+
+  this.infoEl.innerHTML = `
+    ${summary}
+    <div class="entity-card">
+      <h3>Colonia</h3>
+      <div><strong>Posición:</strong> (${this.colony.x.toFixed(1)}, ${this.colony.y.toFixed(1)})</div>
+      <div><strong>Depósito:</strong> ${this.colony.stock.toFixed(1)} mg</div>
+      <div><strong>Radio de captura:</strong> ${COLONY_RADIUS_PX.toFixed(1)} px</div>
+
+      <hr>
+
+      <div><strong>Huevos:</strong> ${eggs}</div>
+      <div><strong>Larvas:</strong> ${larvae}</div>
+      <div><strong>Pupas:</strong> ${pupae}</div>
+      <div><strong>Total cría:</strong> ${eggs + larvae + pupae}</div>
+    </div>
+  `;
+}
+ else if (this.selected instanceof Ant) {
       this.infoEl.innerHTML = `
         ${summary}
         <div class="entity-card">
