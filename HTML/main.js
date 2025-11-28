@@ -10,6 +10,7 @@ const TipoHormona = { CAMINO: "Camino", ALARMA: "Alarma" };
 let nextId = 1;
 const randomId = () => nextId++;
 // === Escala realista (mm -> px) ===
+const COLONY_CONSUMPTION_PER_ANT_PER_SEC = 3 / 86400;  //Comida que consume la hormiga
 const MILLIMETERS_PER_PIXEL = 1; // 1 px ~ 1 mm para un área de ~0.9 x 0.6 m
 const ANT_LENGTH_MM = 6;
 const ANT_WIDTH_MM = 2.5;
@@ -30,6 +31,8 @@ const COLONY_RADIUS_PX = 22;
 // === Entidades ===
 class Ant {
   constructor(x, y, role) {
+    this.lifespan = 60 * 60 * 24 * 30; // 30 días de vida (ejemplo)
+    this.age = 0;
     this.id = randomId();
     this.x = x;
     this.y = y;
@@ -50,7 +53,7 @@ class Ant {
     this.lastDir = { x: 1, y: 0 };
     this.lengthPx = ANT_LENGTH_MM / MILLIMETERS_PER_PIXEL;
     this.widthPx = ANT_WIDTH_MM / MILLIMETERS_PER_PIXEL;
-
+    this.distanceTraveled = 0;
 
     this.prevX = x;
     this.prevY = y;
@@ -59,10 +62,16 @@ class Ant {
   }
 
 
- update(dt, bounds, pheromones, pheromoneRate, foodList, colony) {
+ update(dt, bounds, pheromones, pheromoneRate, foodList, colony,obstacles) {
     const speed = ANT_SPEED_MM_S / MILLIMETERS_PER_PIXEL;
     const jitter = 0.15;
+    this.age += dt;
 
+    // Si supera su vida útil, la hormiga muere
+    if (this.age >= this.lifespan) {
+        this.health = 0;  // marcar como muerta
+        return;           // deja de ejecutar el resto
+    }
     for (const [id, t] of this.ignoredPheromones) {
     const nt = t - dt;
     if (nt <= 0) this.ignoredPheromones.delete(id);
@@ -183,6 +192,10 @@ class Ant {
     if (!collecting && !resting) {
       this.x += this.vx * dt * speed;
       this.y += this.vy * dt * speed;
+      const dxm = this.x - this.prevX;
+      const dym = this.y - this.prevY;
+      this.distanceTraveled += Math.hypot(dxm, dym);
+
     }
 
     // Espacio libre: envolver (toroidal) para evitar rebotes en bordes
@@ -258,8 +271,22 @@ class Ant {
         this.lastPheromone = 0;
       }
     }
+      for (const obs of obstacles) {
+      const dx = obs.x - this.x;
+      const dy = obs.y - this.y;
+      const dist = Math.hypot(dx, dy);
 
+      // Dentro del obstáculo → solo reducir velocidad
+      if (dist < obs.radius) {
+        this.vx *= 0.7;
+        this.vy *= 0.7;
+        hasTarget = false;          // NO girar hacia nada
+        this.stuckTimer = 0;        // No activar atascado
+      }
+    }
+   
   }
+  
 }
 
 class Food {
@@ -267,7 +294,7 @@ class Food {
     this.id = randomId();
     this.x = x;
     this.y = y;
-    this.quantity = Math.floor(Math.random() * 40) + 10;
+    this.quantity = Math.floor(Math.random() * 1000) + 500; // ahora en mg
     this.type = Math.random() > 0.5 ? TipoComida.AZUCAR : TipoComida.PROTEINA;
     this.timeToLive = 80 + Math.random() * 40;
     this.radiusPx = (FOOD_DIAMETER_MM / MILLIMETERS_PER_PIXEL) / 2;
@@ -314,9 +341,30 @@ class Pheromone {
   }
 }
 
+class Obstacle {
+  constructor(x, y, radius = 25) {
+    this.id = randomId();
+    this.x = x;
+    this.y = y;
+    this.radius = radius;
+  }
+
+  draw(ctx) {
+    ctx.beginPath();
+    ctx.fillStyle = "rgba(150, 150, 150, 0.65)";
+    ctx.strokeStyle = "#e5e7eb";
+    ctx.lineWidth = 2;
+    ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+}
+
 // === Gestor principal ===
 class Simulation {
   constructor(canvas, infoEl) {
+    this.elapsedTime = 0; 
+    this.obstacles = [];
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
     this.infoEl = infoEl;
@@ -335,6 +383,7 @@ class Simulation {
   }
 
   reset({ antCount, foodCount, pheromoneRate, timeScale }) {
+    this.obstacles = [];
     this.ants = [];
     this.food = [];
     this.pheromones = [];
@@ -416,7 +465,8 @@ class Simulation {
 
   update(dt) {
     const bounds = { width: this.canvas.width, height: this.canvas.height };
-    this.ants.forEach((a) => a.update(dt, bounds, this.pheromones, this.pheromoneRate, this.food, this.colony));
+    this.ants.forEach((a) => a.update(dt, bounds, this.pheromones, this.pheromoneRate, this.food, this.colony,this.obstacles));
+     this.elapsedTime += dt;
     this.food.forEach((f) => f.update(dt));
     this.pheromones.forEach((p) => p.update(dt));
     // Alimentación: al tocar comida se consume y la hormiga se rehidrata
@@ -473,9 +523,10 @@ class Simulation {
       const dx = ant.x - this.colony.x;
       const dy = ant.y - this.colony.y;
       const touchDistance = COLONY_RADIUS_PX + ant.lengthPx * 0.4;
+
       if (dx * dx + dy * dy <= touchDistance * touchDistance) {
-        this.colony.stock += ant.carrying;
-        ant.carrying = 0;
+        this.colony.stock += 100; // <-- ENTREGA FIJA DE 100 mg
+        ant.carrying = 0;         // Vaciar la hormiga
         ant.foodTrailTimer = 0;
         ant.lastPheromone = 0;
         ant.lastFoodId = null;
@@ -484,6 +535,11 @@ class Simulation {
         ant.vy = 0;
       }
     }
+      if (this.colony.stock > 0) {
+        const ants = this.ants.length;
+        const consumed = ants * COLONY_CONSUMPTION_PER_ANT_PER_SEC * dt;
+        this.colony.stock = Math.max(0, this.colony.stock - consumed);
+      }
 
     // Retirar entidades expiradas
     const depletedFoodIds = this.food.filter((f) => f.quantity <= 0).map((f) => f.id);
@@ -547,7 +603,9 @@ class Simulation {
       ctx.stroke();
       ctx.restore();
     }
-
+    for (const obs of this.obstacles) {
+    obs.draw(ctx);
+    }
     // Hormigas
     for (const ant of this.ants) {
       ctx.save();
@@ -579,27 +637,39 @@ class Simulation {
     }
   }
 
-  handleClick(event) {
-    const rect = this.canvas.getBoundingClientRect();
-    const x = (event.clientX - rect.left) * (this.canvas.width / rect.width);
-    const y = (event.clientY - rect.top) * (this.canvas.height / rect.height);
-    const radius = 10;
+handleClick(event) {
+  const rect = this.canvas.getBoundingClientRect();
+  const x = (event.clientX - rect.left) * (this.canvas.width / rect.width);
+  const y = (event.clientY - rect.top) * (this.canvas.height / rect.height);
+  const radius = 10;
 
-    const findEntity = (list) =>
-      list.find((e) => (e.x - x) ** 2 + (e.y - y) ** 2 < radius * radius);
-
-    this.selected =
-      ((this.colony.x - x) ** 2 + (this.colony.y - y) ** 2 < (COLONY_RADIUS_PX + 6) ** 2 ? this.colony : null) ||
-      findEntity(this.ants) ||
-      findEntity(this.food) ||
-      findEntity(this.pheromones) ||
-      null;
-    this.renderInfo();
+  // ---------- 1. Crear obstáculo si Shift está pulsado ----------
+  if (event.shiftKey) {
+    this.obstacles.push(new Obstacle(x, y, 30));
+    this.draw();
+    return;     // Salimos sin hacer selección
   }
 
+  // ---------- 2. Seleccionar como siempre ----------
+  const findEntity = (list) =>
+    list.find((e) => (e.x - x) ** 2 + (e.y - y) ** 2 < radius * radius);
+
+  this.selected =
+    ((this.colony.x - x) ** 2 + (this.colony.y - y) ** 2 <
+    (COLONY_RADIUS_PX + 6) ** 2
+      ? this.colony
+      : null) ||
+    findEntity(this.ants) ||
+    findEntity(this.food) ||
+    findEntity(this.pheromones) ||
+    null;
+
+  this.renderInfo();
+}
   renderInfo() {
     const summary = `
       <div class="entity-card metrics">
+      <div><strong>Tiempo simulado:</strong> ${this.elapsedTime.toFixed(1)} s</div>
           <div><strong>Hormigas:</strong> ${this.ants.length}</div>
           <div><strong>Comida:</strong> ${this.food.length}</div>
           <div><strong>Hormonas:</strong> ${this.pheromones.length}</div>
@@ -621,7 +691,7 @@ class Simulation {
         <div class="entity-card">
           <h3>Colonia</h3>
           <div><strong>Posición:</strong> (${this.colony.x.toFixed(1)}, ${this.colony.y.toFixed(1)})</div>
-          <div><strong>Depósito:</strong> ${this.colony.stock.toFixed(1)} unidades</div>
+          <div><strong>Depósito:</strong> ${this.colony.stock.toFixed(1)} mg</div>
           <div><strong>Radio de captura:</strong> ${COLONY_RADIUS_PX.toFixed(1)} px</div>
         </div>`;
     } else if (this.selected instanceof Ant) {
@@ -634,6 +704,12 @@ class Simulation {
           <div><strong>Cargando:</strong> ${this.selected.carrying.toFixed(1)} unidades</div>
           <div><strong>Tamaño real:</strong> ${ANT_LENGTH_MM} mm largo · ${ANT_WIDTH_MM} mm ancho</div>
           <div><strong>Posición:</strong> (${this.selected.x.toFixed(1)}, ${this.selected.y.toFixed(1)})</div>
+          <div><strong>Edad media:</strong> ${
+          (this.ants.reduce((acc, a) => acc + a.age, 0) / this.ants.length / 86400).toFixed(1)
+          } días</div>
+          <div><strong>Distancia recorrida:</strong> ${
+          (this.selected.distanceTraveled * MILLIMETERS_PER_PIXEL).toFixed(1)
+          } mm</div>
         </div>`;
     } else if (this.selected instanceof Food) {
       this.infoEl.innerHTML = `
@@ -641,7 +717,7 @@ class Simulation {
         <div class="entity-card">
           <h3>Comida #${this.selected.id}</h3>
           <div><strong>Tipo:</strong> ${this.selected.type}</div>
-          <div><strong>Cantidad:</strong> ${this.selected.quantity.toFixed(0)}</div>
+          <div><strong>Cantidad:</strong> ${this.selected.quantity.toFixed(0)}mg</div>
           <div><strong>TTL:</strong> ${this.selected.timeToLive.toFixed(1)}s</div>
           <div><strong>Posición:</strong> (${this.selected.x.toFixed(1)}, ${this.selected.y.toFixed(1)})</div>
         </div>`;
@@ -747,7 +823,11 @@ resetBtn.addEventListener("click", () => {
 
 spawnFoodBtn.addEventListener("click", () => sim.spawnFood());
 spawnPheromoneBtn.addEventListener("click", () => sim.pulsePheromones());
-
+timeScaleInput.addEventListener("input", () => {
+  const newScale = clampTimeScale(Number(timeScaleInput.value));
+  sim.timeScale = newScale;   // <-- aplicar inmediatamente
+  renderTimeScale(newScale);  // <-- actualizar etiqueta
+});
 // Estado inicial
 const initialTimeScale = clampTimeScale(Number(timeScaleInput.value));
 renderTimeScale(initialTimeScale);
